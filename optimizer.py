@@ -1458,8 +1458,4 @@ if __name__ == "__main__":
         console.print("\n[yellow]Operazione annullata dall'utente.[/yellow]")
     finally:
         if getattr(sys, "frozen", False):
-            console.input("\n[dim]Premi INVIO per chiudere...[/dim]")git add optimizer.py
-git commit -m "feat(v5): zero-reboot live engine, auto-close launchers before patching, WebView2 login cache purge, Forge earlyprogresswindow fix, and per-instance JVM/RAM injection"
-git push origin main
-git tag v5.0.0
-git push origin v5.0.0
+            console.input("\n[dim]Premi INVIO per chiudere...[/dim]")
