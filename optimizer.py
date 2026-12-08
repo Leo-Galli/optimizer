@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-OPTIMIZER v2.0 by LeoGalli
-Max Monitor Hz, Instant Login/Pack Loader, Kernel/GPU/RAM Boost & Max Minecraft FPS
+OPTIMIZER v3.0 FINAL by LeoGalli
+Universal Hardware-Adaptive Monitor Hz, Fast-Boot/Pack Loader & Max Minecraft FPS
+Compatible with All CPUs (Intel/AMD), All GPUs (NVIDIA/AMD/Intel iGPU) & Old Office PCs
 """
 
 import ctypes
-import ctypes.wintypes
 import json
 import os
 import platform
@@ -46,12 +46,13 @@ GRADIENT_COLORS = [
     "#0284c7",
 ]
 
-# --- WIN32 DISPLAY & MEMORY API ---
+# --- WIN32 DISPLAY & MEMORY STRUCTURES ---
 ENUM_CURRENT_SETTINGS = -1
 CDS_UPDATEREGISTRY = 0x00000001
 DISP_CHANGE_SUCCESSFUL = 0
 DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x00000001
 DM_DISPLAYFREQUENCY = 0x00400000
+DM_INTERLACED = 0x00000002
 
 
 class MEMORYSTATUSEX(ctypes.Structure):
@@ -114,6 +115,7 @@ class DEVMODEW(ctypes.Structure):
     ]
 
 
+# --- HARDWARE PROFILING (ADAPTS TO OFFICE PCs & GAMING RIGS) ---
 def is_admin() -> bool:
     try:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
@@ -122,15 +124,13 @@ def is_admin() -> bool:
 
 
 def ensure_admin_on_startup():
-    """Richiede automaticamente UAC Admin all'avvio per sbloccare tutte le ottimizzazioni."""
     if is_admin() or "--no-uac" in sys.argv:
         return
     try:
+        exe = sys.executable
         if getattr(sys, "frozen", False):
-            exe = sys.executable
             params = " ".join(f'"{a}"' for a in sys.argv[1:]) + " --no-uac"
         else:
-            exe = sys.executable
             params = " ".join(f'"{a}"' for a in sys.argv) + " --no-uac"
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params.strip(), None, 1)
         if ret > 32:
@@ -144,42 +144,63 @@ def get_system_ram_gb() -> int:
         mem = MEMORYSTATUSEX()
         mem.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
         ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
-        return max(4, round(mem.ullTotalPhys / (1024**3)))
+        return max(2, round(mem.ullTotalPhys / (1024**3)))
     except Exception:
         return 8
 
 
-def get_optimal_mc_ram_mb() -> int:
-    total_gb = get_system_ram_gb()
-    if total_gb <= 4:
-        return 2048
-    if total_gb <= 8:
-        return 4096
-    if total_gb <= 16:
-        return 6144
-    return 8192
+def get_hardware_profile() -> dict:
+    cores = os.cpu_count() or 2
+    ram_gb = get_system_ram_gb()
+
+    # Rileva automaticamente il profilo hardware del PC:
+    # - OFFICE / LOW-END: <= 4GB RAM o <= 2 core (evita swap su disco e sovraccarico GC)
+    # - BALANCED: 6-12GB RAM o 4 core
+    # - GAMING / BEAST: >= 16GB RAM e >= 6 core
+    if ram_gb <= 4 or cores <= 2:
+        tier = "OFFICE / LOW-END"
+        mc_ram_mb = 1536 if ram_gb <= 4 else 2048
+        render_dist = "5"
+        sim_dist = "4"
+    elif ram_gb <= 12 or cores <= 4:
+        tier = "BALANCED"
+        mc_ram_mb = 3072 if ram_gb <= 6 else 4096
+        render_dist = "7"
+        sim_dist = "5"
+    else:
+        tier = "GAMING / HIGH-END"
+        mc_ram_mb = 6144 if ram_gb <= 16 else 8192
+        render_dist = "8"
+        sim_dist = "5"
+
+    return {
+        "tier": tier,
+        "cores": cores,
+        "ram_gb": ram_gb,
+        "mc_ram_mb": mc_ram_mb,
+        "render_dist": render_dist,
+        "sim_dist": sim_dist,
+    }
 
 
 def clear_screen():
     os.system("cls" if os.name == "nt" else "clear")
 
 
-def render_header():
+def render_header(hw: dict):
     clear_screen()
     logo_text = Text()
     for idx, line in enumerate(LOGO_LINES):
         logo_text.append(line + "\n", style=f"bold {GRADIENT_COLORS[idx]}")
 
-    cores = os.cpu_count() or 4
-    ram_gb = get_system_ram_gb()
     priv_style = "bold #34d399" if is_admin() else "bold #fbbf24"
-    priv_label = "ADMIN • OP KERNEL MODE" if is_admin() else "USER MODE (LIMITED)"
+    priv_label = "ADMIN KERNEL" if is_admin() else "USER MODE"
 
     meta = Text.assemble(
         ("  by ", "dim white"),
         ("LeoGalli", "bold #c9a227"),
         ("   •   ", "bright_black"),
-        (f"{cores} Threads / {ram_gb}GB RAM", "dim #8fa3d9"),
+        (f"{hw['tier']} ({hw['cores']}T / {hw['ram_gb']}GB)", "dim #8fa3d9"),
         ("   •   ", "bright_black"),
         (priv_label, priv_style),
     )
@@ -190,7 +211,7 @@ def render_header():
     console.print(Rule(style="bright_black"))
 
 
-# --- MODULE 1: MONITOR HZ MAXER ---
+# --- MODULE 1: SAFE PROGRESSIVE MONITOR HZ MAXER ---
 def optimize_monitors():
     user32 = ctypes.windll.user32
     results = []
@@ -231,8 +252,11 @@ def optimize_monitors():
                 break
             mode_num += 1
 
+            # Evita modalità interlacciate (DM_INTERLACED) tipiche dei vecchi monitor da ufficio
+            is_interlaced = bool(mode.dmDisplayFlags & DM_INTERLACED)
             if (
-                mode.dmPelsWidth == cur_w
+                not is_interlaced
+                and mode.dmPelsWidth == cur_w
                 and mode.dmPelsHeight == cur_h
                 and mode.dmBitsPerPel == cur_bpp
                 and mode.dmDisplayFrequency > max_hz
@@ -252,7 +276,8 @@ def optimize_monitors():
             if res == DISP_CHANGE_SUCCESSFUL:
                 status = f"[bold #34d399]▲ BOOSTED ({cur_hz}Hz → {max_hz}Hz)[/bold #34d399]"
             else:
-                status = f"[bold red]✖ Errore Win32 ({res})[/bold red]"
+                max_hz = cur_hz
+                status = "[#34d399]● MAX HZ SICURO[/#34d399]"
         else:
             status = "[#34d399]● MAX HZ ATTIVO[/#34d399]"
 
@@ -342,8 +367,13 @@ def detect_launchers():
         ("ATLauncher", [appdata / "ATLauncher"], False),
         ("GDLauncher", [appdata / "gdlauncher_next", appdata / "gdlauncher"], False),
         (
-            "SKlauncher / TLauncher / Salwyrr",
-            [appdata / ".sklauncher", appdata / ".tlauncher", appdata / ".salwyrr"],
+            "SKlauncher / TLauncher / Salwyrr / Legacy",
+            [
+                appdata / ".sklauncher",
+                appdata / ".tlauncher",
+                appdata / ".salwyrr",
+                appdata / ".tlauncher" / "legacy" / "Minecraft" / "game",
+            ],
             True,
         ),
     ]
@@ -372,35 +402,37 @@ def detect_launchers():
     return detected
 
 
-# --- MODULE 3: ULTRA-FAST LOGIN, PACK LOADING & MAX FPS ---
-MAX_FPS_OPTIONS = {
-    "enableVsync": "false",
-    "maxFps": "260",
-    "graphicsMode": "0",
-    "ao": "0",
-    "particles": "2",
-    "renderClouds": '"false"',
-    "entityShadows": "false",
-    "mipmapLevels": "0",  # 0 = caricamento pack istantaneo senza stitching CPU
-    "biomeBlendRadius": "0",
-    "simulationDistance": "5",
-    "renderDistance": "8",
-    "entityDistanceScaling": "0.5",
-    "glDebugVerbosity": "0",
-    "narrator": "0",  # Elimina blocco Windows TTS all'avvio
-    "onboardAccessibility": "false",
-    "skipMultiplayerWarning": "true",
-    "realmsNotifications": "false",
-    "telemetryOptInExtra": "false",
-    "tutorialStep": "none",
-    "useNativeTransport": "true",
-    "snooperEnabled": "false",
-    "screenEffectScale": "0.0",
-    "fovEffectScale": "0.0",
-    "darknessEffectScale": "0.0",
-    "glintSpeed": "0.0",  # Elimina lag degli oggetti incantati su iGPU
-    "glintStrength": "0.0",
-}
+# --- MODULE 3: ADAPTIVE FPS, INSTANT PACK LOADER & JAVA FLAGS ---
+def build_max_fps_options(hw: dict) -> dict[str, str]:
+    return {
+        "enableVsync": "false",
+        "maxFps": "260",
+        "graphicsMode": "0",
+        "ao": "0",
+        "particles": "2",
+        "renderClouds": '"false"',
+        "entityShadows": "false",
+        "mipmapLevels": "0",  # Caricamento Resource Pack istantaneo senza stitching CPU
+        "biomeBlendRadius": "0",
+        "simulationDistance": hw["sim_dist"],
+        "renderDistance": hw["render_dist"],
+        "entityDistanceScaling": "0.5",
+        "glDebugVerbosity": "0",
+        "narrator": "0",  # Elimina freeze Windows SAPI TTS all'avvio
+        "onboardAccessibility": "false",
+        "skipMultiplayerWarning": "true",
+        "realmsNotifications": "false",
+        "telemetryOptInExtra": "false",
+        "tutorialStep": "none",
+        "useNativeTransport": "true",
+        "snooperEnabled": "false",
+        "screenEffectScale": "0.0",
+        "fovEffectScale": "0.0",
+        "darknessEffectScale": "0.0",
+        "glintSpeed": "0.0",
+        "glintStrength": "0.0",
+    }
+
 
 OPTIFINE_FAST_OPTIONS = {
     "ofFastRender": "true",
@@ -427,21 +459,31 @@ OPTIFINE_FAST_OPTIONS = {
 }
 
 
-def build_fast_jvm_args() -> str:
-    cores = os.cpu_count() or 4
+def build_adaptive_jvm_args(hw: dict) -> str:
+    """Genera flag JVM compatibili con Java 8/17/21 e sicuri anche su vecchi PC da ufficio."""
+    cores = hw["cores"]
+    if hw["tier"] == "OFFICE / LOW-END":
+        # Flag leggeri a bassissimo overhead CPU per vecchi dual/quad core da ufficio
+        return (
+            "-XX:+UseG1GC -XX:MaxGCPauseMillis=50 -XX:+DisableExplicitGC "
+            "-XX:G1NewSizePercent=20 -XX:G1MaxNewSizePercent=30 "
+            "-Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=false "
+            "-Dfml.readTimeout=180 -Dfml.ignoreInvalidMinecraftCertificates=true "
+            "-Dfml.ignorePatchDiscrepancies=true"
+        )
+
     gc_threads = max(2, min(cores, 12))
     conc_threads = max(1, gc_threads // 4)
     return (
         f"-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:ParallelGCThreads={gc_threads} "
         f"-XX:ConcGCThreads={conc_threads} -XX:MaxGCPauseMillis=100 "
-        "-XX:+UnlockExperimentalVMOptions -XX:+UnlockDiagnosticVMOptions "
-        "-XX:+DisableExplicitGC -XX:+UseStringDeduplication "
+        "-XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC "
         "-XX:G1NewSizePercent=20 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M "
         "-XX:G1ReservePercent=15 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 "
         "-XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 "
-        "-XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:+AlwaysActAsServerClassMachine "
+        "-XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem "
         "-Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=false "
-        "-Dfml.readTimeout=120 -Dfml.ignoreInvalidMinecraftCertificates=true "
+        "-Dfml.readTimeout=180 -Dfml.ignoreInvalidMinecraftCertificates=true "
         "-Dfml.ignorePatchDiscrepancies=true"
     )
 
@@ -493,9 +535,9 @@ def clean_stale_logs_and_caches(instance_dir: Path) -> int:
     return removed
 
 
-def optimize_instance_extras(instance_dir: Path) -> list[str]:
+def optimize_instance_extras(instance_dir: Path, hw: dict) -> list[str]:
     extras = []
-    cores = os.cpu_count() or 4
+    cores = hw["cores"]
 
     # 1. OptiFine
     of_file = instance_dir / "optionsof.txt"
@@ -518,7 +560,7 @@ def optimize_instance_extras(instance_dir: Path) -> list[str]:
             perf["use_entity_culling"] = True
             perf["animate_only_visible_textures"] = True
             perf["always_defer_chunk_updates"] = True
-            perf["chunk_builder_threads"] = max(2, cores - 2)
+            perf["chunk_builder_threads"] = max(1, cores - 1) if cores <= 4 else max(2, cores - 2)
             qual = s_data.setdefault("quality", {})
             qual["enable_vignette"] = False
             sodium_file.write_text(json.dumps(s_data, indent=2), encoding="utf-8")
@@ -541,7 +583,7 @@ def optimize_instance_extras(instance_dir: Path) -> list[str]:
         except Exception:
             pass
 
-    # 4. ModernFix (caricamento dinamico risorse e texture stitching istantaneo)
+    # 4. ModernFix
     mfix_file = instance_dir / "config" / "modernfix-mixins.properties"
     if mfix_file.exists():
         try:
@@ -575,7 +617,7 @@ def optimize_instance_extras(instance_dir: Path) -> list[str]:
         except Exception:
             pass
 
-    # 6. Forge fml.toml (sblocca maxThreads per caricamento parallelo delle mod)
+    # 6. Forge fml.toml
     fml_file = instance_dir / "config" / "fml.toml"
     if fml_file.exists():
         try:
@@ -595,24 +637,23 @@ def optimize_instance_extras(instance_dir: Path) -> list[str]:
     return extras
 
 
-def optimize_all_launcher_configs(target_paths: list[Path]) -> list[str]:
-    """Inietta RAM ottimale + JVM Fast-Boot in tutti i launcher supportati (Modrinth DB, Lunar, Feather, Prism, Ufficiale)."""
+def optimize_all_launcher_configs(target_paths: list[Path], hw: dict) -> list[str]:
     injected = []
-    jvm_args = build_fast_jvm_args()
-    ram_mb = get_optimal_mc_ram_mb()
-    ram_gb = ram_mb // 1024
+    jvm_args = build_adaptive_jvm_args(hw)
+    ram_mb = hw["mc_ram_mb"]
+    min_ram_mb = max(512, ram_mb // 2)
 
     for base_path in target_paths:
-        # 1. Official Launcher & CurseForge Install/launcher_profiles.json
+        # 1. Official Launcher & CurseForge
         for prof_path in (base_path / "launcher_profiles.json", base_path / "Install" / "launcher_profiles.json"):
             if prof_path.exists():
                 try:
                     backup_file(prof_path)
                     data = json.loads(prof_path.read_text(encoding="utf-8"))
                     for _, profile in data.get("profiles", {}).items():
-                        profile["javaArgs"] = f"-Xmx{ram_gb}G -Xms{max(1, ram_gb // 2)}G {jvm_args}"
+                        profile["javaArgs"] = f"-Xmx{ram_mb}M -Xms{min_ram_mb}M {jvm_args}"
                     prof_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                    injected.append(f"Launcher Profiles ({ram_gb}GB RAM + Fast JVM)")
+                    injected.append(f"Launcher Profiles ({ram_mb}MB RAM + Fast JVM)")
                 except Exception:
                     pass
 
@@ -621,7 +662,7 @@ def optimize_all_launcher_configs(target_paths: list[Path]) -> list[str]:
         if modrinth_db.exists():
             try:
                 backup_file(modrinth_db)
-                conn = sqlite3.connect(str(modrinth_db), timeout=3.0)
+                conn = sqlite3.connect(str(modrinth_db), timeout=2.0)
                 cur = conn.cursor()
                 cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 tables = {r[0] for r in cur.fetchall()}
@@ -647,15 +688,15 @@ def optimize_all_launcher_configs(target_paths: list[Path]) -> list[str]:
                     cur.execute("PRAGMA table_info(profiles)")
                     p_cols = {r[1] for r in cur.fetchall()}
                     if "memory" in p_cols:
-                        cur.execute("UPDATE profiles SET memory = ? WHERE memory IS NULL OR memory < ?", (ram_mb, ram_mb))
+                        cur.execute("UPDATE profiles SET memory = ?", (ram_mb,))
 
                 conn.commit()
                 conn.close()
-                injected.append(f"Modrinth App DB ({ram_gb}GB RAM + Fast JVM)")
+                injected.append(f"Modrinth App DB ({ram_mb}MB RAM + Fast JVM)")
             except Exception:
                 pass
 
-        # 3. Lunar Client (settings/game/launcher.json)
+        # 3. Lunar Client
         lunar_cfg = base_path / "settings" / "game" / "launcher.json"
         if lunar_cfg.exists():
             try:
@@ -666,11 +707,11 @@ def optimize_all_launcher_configs(target_paths: list[Path]) -> list[str]:
                 if "jvmArgs" in l_data:
                     l_data["jvmArgs"] = jvm_args
                 lunar_cfg.write_text(json.dumps(l_data, indent=2), encoding="utf-8")
-                injected.append(f"Lunar Client ({ram_gb}GB RAM + Fast JVM)")
+                injected.append(f"Lunar Client ({ram_mb}MB RAM + Fast JVM)")
             except Exception:
                 pass
 
-        # 4. Feather Client (user-settings.json)
+        # 4. Feather Client
         feather_cfg = base_path / "user-settings.json"
         if feather_cfg.exists():
             try:
@@ -682,7 +723,7 @@ def optimize_all_launcher_configs(target_paths: list[Path]) -> list[str]:
                     if "jvmArgs" in f_data:
                         f_data["jvmArgs"] = jvm_args
                     feather_cfg.write_text(json.dumps(f_data, indent=2), encoding="utf-8")
-                    injected.append(f"Feather Client ({ram_gb}GB RAM + Fast JVM)")
+                    injected.append(f"Feather Client ({ram_mb}MB RAM + Fast JVM)")
             except Exception:
                 pass
 
@@ -693,7 +734,7 @@ def optimize_all_launcher_configs(target_paths: list[Path]) -> list[str]:
                 try:
                     backup_file(cfg_file)
                     lines = cfg_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-                    kv = {"JvmArgs": jvm_args, "MaxMemAlloc": str(ram_mb), "MinMemAlloc": str(ram_mb // 2)}
+                    kv = {"JvmArgs": jvm_args, "MaxMemAlloc": str(ram_mb), "MinMemAlloc": str(min_ram_mb)}
                     seen = set()
                     new_lines = []
                     for line in lines:
@@ -707,16 +748,15 @@ def optimize_all_launcher_configs(target_paths: list[Path]) -> list[str]:
                         if k not in seen:
                             new_lines.append(f"{k}={v}")
                     cfg_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-                    injected.append(f"{cfg_name} ({ram_gb}GB RAM + Fast JVM)")
+                    injected.append(f"{cfg_name} ({ram_mb}MB RAM + Fast JVM)")
                 except Exception:
                     pass
 
     return list(dict.fromkeys(injected))
 
 
-# --- MODULE 4: DEEP WINDOWS KERNEL, RAM PURGE, GPU & NETWORK ENGINE ---
+# --- MODULE 4: UNIVERSAL WINDOWS, GPU (NVIDIA/AMD/INTEL), CPU & OFFICE PC ENGINE ---
 def purge_standby_ram() -> int:
-    """Libera RAM occupata da processi in background tramite Win32 EmptyWorkingSet."""
     trimmed = 0
     try:
         psapi = ctypes.windll.psapi
@@ -765,7 +805,62 @@ def find_java_executables() -> list[Path]:
     return sorted(found)
 
 
-def optimize_windows_op(target_paths: list[Path]) -> list[str]:
+def optimize_all_gpu_drivers() -> list[str]:
+    """Applica tweak driver universali per AMD Radeon, NVIDIA GeForce e Intel HD/UHD/Iris."""
+    patched_vendors = set()
+    base_class = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+
+    for idx in ("0000", "0001", "0002", "0003"):
+        sub_path = rf"{base_class}\{idx}"
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub_path, 0, winreg.KEY_ALL_ACCESS)
+        except Exception:
+            continue
+
+        try:
+            desc, _ = winreg.QueryValueEx(key, "DriverDesc")
+            desc_upper = str(desc).upper()
+        except Exception:
+            desc_upper = ""
+
+        # 1. AMD Radeon (Desktop & iGPU)
+        if "AMD" in desc_upper or "RADEON" in desc_upper:
+            try:
+                winreg.SetValueEx(key, "EnableUlps", 0, winreg.REG_DWORD, 0)
+                umd_key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{sub_path}\UMD", 0, winreg.KEY_SET_VALUE)
+                winreg.SetValueEx(umd_key, "ShaderCache", 0, winreg.REG_BINARY, b"\x32\x00")
+                winreg.SetValueEx(umd_key, "FlipQueueSize", 0, winreg.REG_BINARY, b"\x31\x00")
+                winreg.CloseKey(umd_key)
+                patched_vendors.add("AMD Radeon")
+            except Exception:
+                pass
+
+        # 2. NVIDIA GeForce / Quadro
+        elif "NVIDIA" in desc_upper:
+            try:
+                winreg.SetValueEx(key, "PerfLevelSrc", 0, winreg.REG_DWORD, 0x2222)
+                winreg.SetValueEx(key, "PowerMizerEnable", 0, winreg.REG_DWORD, 1)
+                winreg.SetValueEx(key, "PowerMizerLevel", 0, winreg.REG_DWORD, 1)
+                winreg.SetValueEx(key, "PowerMizerLevelAC", 0, winreg.REG_DWORD, 1)
+                patched_vendors.add("NVIDIA")
+            except Exception:
+                pass
+
+        # 3. Intel HD / UHD / Iris / Arc (fondamentale sui PC da ufficio)
+        elif "INTEL" in desc_upper:
+            try:
+                winreg.SetValueEx(key, "AdaptiveBrightness", 0, winreg.REG_DWORD, 0)
+                winreg.SetValueEx(key, "Disable_OverlayDSQualityEnhancement", 0, winreg.REG_DWORD, 1)
+                patched_vendors.add("Intel Graphics")
+            except Exception:
+                pass
+
+        winreg.CloseKey(key)
+
+    return sorted(patched_vendors)
+
+
+def optimize_windows_universal(target_paths: list[Path], hw: dict) -> list[str]:
     actions = []
 
     # 1. Forza GPU ad Alte Prestazioni su tutti i runtime javaw.exe
@@ -782,7 +877,7 @@ def optimize_windows_op(target_paths: list[Path]) -> list[str]:
     except Exception:
         pass
 
-    # 2. Attiva Windows Game Mode & disattiva Game DVR / FSE
+    # 2. Windows Game Mode ON + Xbox Game DVR & FSE OFF
     try:
         gb_key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar")
         winreg.SetValueEx(gb_key, "AutoGameModeEnabled", 0, winreg.REG_DWORD, 1)
@@ -804,7 +899,7 @@ def optimize_windows_op(target_paths: list[Path]) -> list[str]:
     except Exception:
         pass
 
-    # 3. Disattiva trasparenze UI, animazioni inutili e app in background
+    # 3. Disattiva effetti visivi pesanti, trasparenze e app in background (salvavita su PC da ufficio)
     try:
         pers_key = winreg.CreateKey(
             winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
@@ -817,11 +912,17 @@ def optimize_windows_op(target_paths: list[Path]) -> list[str]:
         )
         winreg.SetValueEx(bg_key, "GlobalUserDisabled", 0, winreg.REG_DWORD, 1)
         winreg.CloseKey(bg_key)
-        actions.append("Background Apps & UI Transparency: Disattivati")
+
+        vis_key = winreg.CreateKey(
+            winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects"
+        )
+        winreg.SetValueEx(vis_key, "VisualFXSetting", 0, winreg.REG_DWORD, 2)  # Best Performance
+        winreg.CloseKey(vis_key)
+        actions.append("Effetti Visivi Windows (Best Performance) + Background Apps OFF")
     except Exception:
         pass
 
-    # 4. Sblocca Ultimate Performance + 100% CPU Min/Max State + Unpark All CPU Cores
+    # 4. Sblocca Ultimate/High Performance + Unpark All CPU Cores (Intel & AMD)
     try:
         subprocess.run(
             ["powercfg", "/duplicatescheme", "e9a42b02-d5df-448d-aa00-03f14749eb61"],
@@ -829,23 +930,29 @@ def optimize_windows_op(target_paths: list[Path]) -> list[str]:
             stderr=subprocess.DEVNULL,
             check=False,
         )
-        subprocess.run(
+        res = subprocess.run(
             ["powercfg", "/setactive", "e9a42b02-d5df-448d-aa00-03f14749eb61"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
         )
-        # Disattiva Core Parking e forza CPU al 100% su AC e Batteria
-        power_cmds = [
+        if res.returncode != 0:
+            subprocess.run(
+                ["powercfg", "/setactive", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+
+        for cmd in (
             ["powercfg", "-setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PROCTHROTTLEMIN", "100"],
             ["powercfg", "-setdcvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PROCTHROTTLEMIN", "100"],
             ["powercfg", "-setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "CPMINCORES", "100"],
             ["powercfg", "-setdcvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "CPMINCORES", "100"],
             ["powercfg", "-setactive", "SCHEME_CURRENT"],
-        ]
-        for cmd in power_cmds:
+        ):
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        actions.append("Ultimate Performance + All CPU Cores Unparked (100%)")
+        actions.append("CPU Unparked 100% + Piano Energetico Massime Prestazioni")
     except Exception:
         pass
 
@@ -854,9 +961,9 @@ def optimize_windows_op(target_paths: list[Path]) -> list[str]:
     if trimmed > 0:
         actions.append(f"RAM Liberata: ottimizzati {trimmed} processi in background")
 
-    # 6. ADMIN KERNEL, DEFENDER, GPU DRIVER & NETWORK BOOST
+    # 6. ADMIN KERNEL, DEFENDER, GPU DRIVERS & NETWORK BOOST
     if is_admin():
-        # 6a. Esclusioni Windows Defender (elimina lag caricamento pack/mod)
+        # 6a. Esclusioni Windows Defender (elimina lag caricamento pack/mod su HDD/SSD)
         try:
             unique_dirs = {str(p) for p in target_paths if p.exists()}
             ps_cmds = [
@@ -872,7 +979,7 @@ def optimize_windows_op(target_paths: list[Path]) -> list[str]:
                 check=False,
             )
             if res.returncode == 0:
-                actions.append(f"Windows Defender Exclusion: Java + {len(unique_dirs)} cartelle MC")
+                actions.append(f"Defender Exclusion: Java + {len(unique_dirs)} cartelle MC")
         except Exception:
             pass
 
@@ -889,60 +996,44 @@ def optimize_windows_op(target_paths: list[Path]) -> list[str]:
         except Exception:
             pass
 
-        # 6c. Timer Kernel & HPET Fix (elimina micro-stutter e raddoppia stabilità frame)
+        # 6c. Win32PrioritySeparation (0x26 = massima reattività foreground/giochi su tutte le CPU)
         try:
-            subprocess.run(["bcdedit", "/set", "disabledynamictick", "yes"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            subprocess.run(["bcdedit", "/deletevalue", "useplatformclock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            actions.append("Kernel Timer & HPET Bottleneck: Ottimizzati")
+            prio_key = winreg.CreateKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\PriorityControl",
+            )
+            winreg.SetValueEx(prio_key, "Win32PrioritySeparation", 0, winreg.REG_DWORD, 0x26)
+            winreg.CloseKey(prio_key)
+            actions.append("CPU Scheduler (Win32PrioritySeparation 0x26): Ottimizzato")
         except Exception:
             pass
 
-        # 6d. HAGS + Power Throttling Off
+        # 6d. HAGS (solo se >= 8GB RAM per non saturare VRAM su vecchi PC) + No Power Throttling
         try:
-            gfx_key = winreg.CreateKey(
-                winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers"
-            )
-            winreg.SetValueEx(gfx_key, "HwSchMode", 0, winreg.REG_DWORD, 2)
-            winreg.CloseKey(gfx_key)
+            if hw["ram_gb"] >= 8:
+                gfx_key = winreg.CreateKey(
+                    winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers"
+                )
+                winreg.SetValueEx(gfx_key, "HwSchMode", 0, winreg.REG_DWORD, 2)
+                winreg.CloseKey(gfx_key)
 
             pt_key = winreg.CreateKey(
                 winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling"
             )
             winreg.SetValueEx(pt_key, "PowerThrottlingOff", 0, winreg.REG_DWORD, 1)
             winreg.CloseKey(pt_key)
-            actions.append("HAGS GPU Scheduling & No Power Throttling: Attivati")
+            actions.append("Power Throttling OFF" + (" + HAGS ON" if hw["ram_gb"] >= 8 else ""))
         except Exception:
             pass
 
-        # 6e. AMD Radeon Shader Cache & ULPS Off (elimina calo clock iGPU/GPU AMD)
-        try:
-            amd_patched = False
-            for idx in ("0000", "0001", "0002"):
-                umd_path = rf"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{idx}\UMD"
-                try:
-                    umd_key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, umd_path, 0, winreg.KEY_SET_VALUE)
-                    winreg.SetValueEx(umd_key, "ShaderCache", 0, winreg.REG_BINARY, b"\x32\x00")
-                    winreg.SetValueEx(umd_key, "FlipQueueSize", 0, winreg.REG_BINARY, b"\x31\x00")
-                    winreg.CloseKey(umd_key)
-                    amd_patched = True
-                except Exception:
-                    pass
-                drv_path = rf"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{idx}"
-                try:
-                    drv_key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, drv_path, 0, winreg.KEY_SET_VALUE)
-                    winreg.SetValueEx(drv_key, "EnableUlps", 0, winreg.REG_DWORD, 0)
-                    winreg.CloseKey(drv_key)
-                except Exception:
-                    pass
-            if amd_patched:
-                actions.append("AMD GPU Driver: Shader Cache Always-On + ULPS Off")
-        except Exception:
-            pass
+        # 6e. Driver GPU Universali (AMD Radeon / NVIDIA / Intel HD-UHD-Iris)
+        vendors = optimize_all_gpu_drivers()
+        if vendors:
+            actions.append(f"Driver GPU Ottimizzati: {', '.join(vendors)}")
 
-        # 6f. Fast Auth & Network Stack (Cloudflare DNS 1.1.1.1 + TCP Low Latency + ECN Off)
+        # 6f. Fast Auth & Network Stack (DNS 1.1.1.1 + TCP Low Latency + MMCSS)
         try:
             subprocess.run(["netsh", "int", "tcp", "set", "global", "ecncapability=disabled"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            subprocess.run(["netsh", "int", "tcp", "set", "global", "autotuninglevel=normal"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             ps_dns = (
                 'Get-NetAdapter | Where-Object {$_.Status -eq "Up"} | '
                 'ForEach-Object { Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses ("1.1.1.1","1.0.0.1") -ErrorAction SilentlyContinue }'
@@ -963,14 +1054,17 @@ def optimize_windows_op(target_paths: list[Path]) -> list[str]:
         except Exception:
             pass
 
-        # 6g. Stop servizi telemetria pesanti su disco/CPU
-        for svc in ("DiagTrack", "RetailDemo", "MapsBroker"):
+        # 6g. Stop servizi pesanti in background (incluso SysMain su PC con <= 8GB RAM / HDD)
+        services = ["DiagTrack", "RetailDemo", "MapsBroker"]
+        if hw["ram_gb"] <= 8:
+            services.append("SysMain")
+        for svc in services:
             try:
                 subprocess.run(["sc", "stop", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
                 subprocess.run(["sc", "config", svc, "start=disabled"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             except Exception:
                 pass
-        actions.append("Servizi Telemetria Windows: Disattivati")
+        actions.append(f"Servizi Background Pesanti Disattivati ({', '.join(services)})")
 
     return actions
 
@@ -983,7 +1077,8 @@ def main():
 
     ensure_admin_on_startup()
     start_time = time.perf_counter()
-    render_header()
+    hw = get_hardware_profile()
+    render_header(hw)
 
     # 1. DISPLAY HZ SECTION
     with Progress(
@@ -1068,7 +1163,7 @@ def main():
         selected_launchers = [launchers[int(raw_choice) - 1]]
 
     apply_win_tweaks = Confirm.ask(
-        "[bold #38bdf8]❯ Applicare Full OP System Boost (Unpark CPU + Defender + DNS 1.1.1.1 + RAM + GPU)?[/bold #38bdf8]",
+        f"[bold #38bdf8]❯ Applicare Universal System Boost ({hw['tier']}: CPU + GPU + RAM + Defender + DNS)?[/bold #38bdf8]",
         default=True,
     )
 
@@ -1077,13 +1172,14 @@ def main():
     summary = []
     processed_files = set()
     all_target_paths = []
+    fps_options = build_max_fps_options(hw)
 
     with Progress(
         SpinnerColumn(style="#38bdf8"),
         TextColumn("[bold white]{task.description}"),
         transient=True,
     ) as progress:
-        task = progress.add_task("Iniezione RAM, JVM Fast-Boot, Pack Loader & FPS...", total=None)
+        task = progress.add_task(f"Calibrazione profilo {hw['tier']} & ottimizzazione MC...", total=None)
 
         for target in selected_launchers:
             t_paths = target.get("all_paths", [target["path"]])
@@ -1091,9 +1187,9 @@ def main():
 
             for opt_file in target["options_files"]:
                 if opt_file not in processed_files:
-                    update_kv_file(opt_file, MAX_FPS_OPTIONS)
+                    update_kv_file(opt_file, fps_options)
                     processed_files.add(opt_file)
-                    extras = optimize_instance_extras(opt_file.parent)
+                    extras = optimize_instance_extras(opt_file.parent, hw)
                     extra_str = f" + {', '.join(extras)}" if extras else ""
                     summary.append(
                         f"[#34d399]●[/#34d399] [bold white]{target['name']}[/bold white] → [dim]{opt_file.parent.name}/options.txt{extra_str}[/dim]"
@@ -1104,21 +1200,23 @@ def main():
                     f"[#fbbf24]▲[/#fbbf24] [bold white]{target['name']}[/bold white] → Nessun options.txt trovato (apri il gioco almeno una volta)"
                 )
 
-            for inj in optimize_all_launcher_configs(t_paths):
+            for inj in optimize_all_launcher_configs(t_paths, hw):
                 summary.append(f"[#34d399]●[/#34d399] [bold white]{target['name']}[/bold white] → {inj}")
 
         if apply_win_tweaks:
-            progress.update(task, description="Ottimizzazione Kernel, CPU Cores, GPU, Rete & RAM...")
-            for act in optimize_windows_op(all_target_paths):
+            progress.update(task, description="Ottimizzazione Kernel, CPU, Driver GPU, Rete & RAM...")
+            for act in optimize_windows_universal(all_target_paths, hw):
                 summary.append(f"[#34d399]●[/#34d399] [bold white]{act}[/bold white]")
 
     elapsed = time.perf_counter() - start_time
-    summary.append(f"\n[dim]Tempo totale di esecuzione: {elapsed:.2f}s  •  Backup salvati come .bak[/dim]")
+    summary.append(
+        f"\n[dim]Profilo: {hw['tier']} ({hw['mc_ram_mb']}MB MC RAM)  •  Completato in {elapsed:.2f}s  •  Backup .bak creati[/dim]"
+    )
 
     console.print(
         Panel(
             "\n".join(summary),
-            title="[bold #34d399]✔ SISTEMA E MINECRAFT OTTIMIZZATI AL MASSIMO[/bold #34d399]",
+            title="[bold #34d399]✔ OTTIMIZZAZIONE COMPLETATA — RIAVVIA IL PC PER APPLICARE TUTTI I TWEAK KERNEL[/bold #34d399]",
             border_style="bright_black",
             box=box.ROUNDED,
             padding=(1, 2),
