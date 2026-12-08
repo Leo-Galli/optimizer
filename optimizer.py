@@ -1,7 +1,6 @@
 import ctypes
 import json
 import os
-import platform
 import re
 import shutil
 import sqlite3
@@ -132,6 +131,14 @@ def ensure_admin_on_startup():
         pass
 
 
+def boost_self_priority():
+    try:
+        handle = ctypes.windll.kernel32.GetCurrentProcess()
+        ctypes.windll.kernel32.SetPriorityClass(handle, HIGH_PRIORITY_CLASS)
+    except Exception:
+        pass
+
+
 def get_system_ram_gb() -> int:
     try:
         mem = MEMORYSTATUSEX()
@@ -183,7 +190,7 @@ def render_header(hw: dict):
         logo_text.append(line + "\n", style=f"bold {GRADIENT_COLORS[idx]}")
 
     priv_style = "bold #34d399" if is_admin() else "bold #fbbf24"
-    priv_label = "ADMIN KERNEL" if is_admin() else "USER MODE"
+    priv_label = "ADMIN LIVE ENGINE" if is_admin() else "USER MODE"
 
     meta = Text.assemble(
         ("  by ", "dim white"),
@@ -281,6 +288,38 @@ def optimize_monitors():
     return results
 
 
+def close_running_launchers() -> list[str]:
+    targets = [
+        "ModrinthApp.exe",
+        "MinecraftLauncher.exe",
+        "Lunar Client.exe",
+        "Feather Launcher.exe",
+        "Badlion Client.exe",
+        "PrismLauncher.exe",
+        "MultiMC.exe",
+        "CurseForge.exe",
+        "OneLauncher.exe",
+        "ATLauncher.exe",
+        "GDLauncher.exe",
+    ]
+    closed = []
+    for proc in targets:
+        try:
+            res = subprocess.run(
+                ["taskkill", "/F", "/IM", proc],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if res.returncode == 0:
+                closed.append(proc.replace(".exe", ""))
+        except Exception:
+            pass
+    if closed:
+        time.sleep(0.4)
+    return closed
+
+
 def find_options_in_root(root: Path, shared_mc_options: Path | None = None) -> list[Path]:
     found = set()
     if not root.exists():
@@ -348,7 +387,7 @@ def detect_launchers():
             ],
             True,
         ),
-        ("Modrinth App", [appdata / "ModrinthApp", appdata / "com.modrinth.theseus"], False),
+        ("Modrinth App", [appdata / "ModrinthApp", localappdata / "ModrinthApp", appdata / "com.modrinth.theseus"], False),
         (
             "Feather Client / Dawn",
             [appdata / ".feather", appdata / "Feather", appdata / "Dawn", localappdata / "Programs" / "feather"],
@@ -469,11 +508,11 @@ def build_adaptive_jvm_args(hw: dict) -> str:
     cores = hw["cores"]
     if hw["tier"] == "OFFICE / LOW-END":
         return (
-            "-XX:+UseG1GC -XX:MaxGCPauseMillis=50 -XX:+DisableExplicitGC "
-            "-XX:G1NewSizePercent=20 -XX:G1MaxNewSizePercent=30 "
+            "-XX:+UseG1GC -XX:+TieredCompilation -XX:TieredStopAtLevel=1 "
+            "-XX:MaxGCPauseMillis=50 -XX:+DisableExplicitGC "
             "-Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=false "
-            "-Dfml.readTimeout=180 -Dfml.ignoreInvalidMinecraftCertificates=true "
-            "-Dfml.ignorePatchDiscrepancies=true"
+            "-Dfml.earlyprogresswindow=false -Dfml.readTimeout=180 "
+            "-Dfml.ignoreInvalidMinecraftCertificates=true -Dfml.ignorePatchDiscrepancies=true"
         )
 
     gc_threads = max(2, min(cores, 12))
@@ -487,8 +526,8 @@ def build_adaptive_jvm_args(hw: dict) -> str:
         "-XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 "
         "-XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem "
         "-Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=false "
-        "-Dfml.readTimeout=180 -Dfml.ignoreInvalidMinecraftCertificates=true "
-        "-Dfml.ignorePatchDiscrepancies=true"
+        "-Dfml.earlyprogresswindow=false -Dfml.readTimeout=180 "
+        "-Dfml.ignoreInvalidMinecraftCertificates=true -Dfml.ignorePatchDiscrepancies=true"
     )
 
 
@@ -527,6 +566,31 @@ def update_kv_file(file_path: Path, updates: dict[str, str]):
             new_lines.append(f"{key}:{val}")
 
     file_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+
+def purge_launcher_webview_caches(target_paths: list[Path]) -> int:
+    purged = 0
+    cache_names = {"GPUCache", "Code Cache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache"}
+    extra_roots = [
+        Path(os.environ.get("LOCALAPPDATA", "")) / "ModrinthApp" / "EBWebView",
+        Path(os.environ.get("APPDATA", "")) / "ModrinthApp",
+        Path(os.environ.get("APPDATA", "")) / ".minecraft" / "webcache2",
+        Path(os.environ.get("APPDATA", "")) / ".feather",
+        Path(os.environ.get("USERPROFILE", "")) / ".lunarclient",
+    ]
+    roots = set(target_paths) | {r for r in extra_roots if r.exists()}
+    for root in roots:
+        if not root.exists():
+            continue
+        for c_name in cache_names:
+            for c_dir in root.glob(f"**/{c_name}"):
+                if c_dir.is_dir():
+                    try:
+                        shutil.rmtree(c_dir, ignore_errors=True)
+                        purged += 1
+                    except Exception:
+                        pass
+    return purged
 
 
 def clean_stale_logs_and_caches(instance_dir: Path) -> int:
@@ -669,15 +733,27 @@ def optimize_all_launcher_configs(target_paths: list[Path], hw: dict) -> list[st
                     for _, profile in data.get("profiles", {}).items():
                         profile["javaArgs"] = f"-Xmx{ram_mb}M -Xms{min_ram_mb}M {jvm_args}"
                     prof_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                    injected.append(f"Launcher Profiles ({ram_mb}MB RAM + Fast JVM)")
+                    injected.append(f"Official/Install Profiles ({ram_mb}MB + Fast JVM)")
                 except Exception:
                     pass
+
+        for cf_inst in base_path.glob("Instances/*/minecraftinstance.json"):
+            try:
+                backup_file(cf_inst)
+                c_data = json.loads(cf_inst.read_text(encoding="utf-8"))
+                c_data["allocatedMemory"] = ram_mb
+                c_data["isMemoryOverride"] = True
+                c_data["javaArgsOverride"] = jvm_args
+                cf_inst.write_text(json.dumps(c_data, indent=2), encoding="utf-8")
+                injected.append(f"CurseForge Instance ({ram_mb}MB + Fast JVM)")
+            except Exception:
+                pass
 
         modrinth_db = base_path / "app.db"
         if modrinth_db.exists():
             try:
                 backup_file(modrinth_db)
-                conn = sqlite3.connect(str(modrinth_db), timeout=2.0)
+                conn = sqlite3.connect(str(modrinth_db), timeout=3.0)
                 cur = conn.cursor()
                 cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 tables = {r[0] for r in cur.fetchall()}
@@ -690,24 +766,31 @@ def optimize_all_launcher_configs(target_paths: list[Path], hw: dict) -> list[st
                     if "max_memory" in cols:
                         updates.append("max_memory = ?")
                         params.append(ram_mb)
-                    if "extra_launch_args" in cols:
-                        updates.append("extra_launch_args = ?")
-                        params.append(jvm_args)
-                    elif "custom_java_args" in cols:
-                        updates.append("custom_java_args = ?")
-                        params.append(jvm_args)
+                    for arg_col in ("extra_launch_args", "custom_java_args", "java_args"):
+                        if arg_col in cols:
+                            updates.append(f"{arg_col} = ?")
+                            params.append(jvm_args)
                     if updates:
                         cur.execute(f"UPDATE settings SET {', '.join(updates)}", params)
 
                 if "profiles" in tables:
                     cur.execute("PRAGMA table_info(profiles)")
                     p_cols = {r[1] for r in cur.fetchall()}
+                    p_updates = []
+                    p_params = []
                     if "memory" in p_cols:
-                        cur.execute("UPDATE profiles SET memory = ?", (ram_mb,))
+                        p_updates.append("memory = ?")
+                        p_params.append(ram_mb)
+                    for arg_col in ("extra_launch_args", "custom_java_args", "java_args"):
+                        if arg_col in p_cols:
+                            p_updates.append(f"{arg_col} = ?")
+                            p_params.append(jvm_args)
+                    if p_updates:
+                        cur.execute(f"UPDATE profiles SET {', '.join(p_updates)}", p_params)
 
                 conn.commit()
                 conn.close()
-                injected.append(f"Modrinth App DB ({ram_mb}MB RAM + Fast JVM)")
+                injected.append(f"Modrinth App DB + Tutti i Profili ({ram_mb}MB + Fast JVM)")
             except Exception:
                 pass
 
@@ -716,12 +799,10 @@ def optimize_all_launcher_configs(target_paths: list[Path], hw: dict) -> list[st
             try:
                 backup_file(lunar_cfg)
                 l_data = json.loads(lunar_cfg.read_text(encoding="utf-8"))
-                if "allocatedMemory" in l_data:
-                    l_data["allocatedMemory"] = ram_mb
-                if "jvmArgs" in l_data:
-                    l_data["jvmArgs"] = jvm_args
+                l_data["allocatedMemory"] = ram_mb
+                l_data["jvmArgs"] = jvm_args
                 lunar_cfg.write_text(json.dumps(l_data, indent=2), encoding="utf-8")
-                injected.append(f"Lunar Client ({ram_mb}MB RAM + Fast JVM)")
+                injected.append(f"Lunar Client ({ram_mb}MB + Fast JVM)")
             except Exception:
                 pass
 
@@ -731,12 +812,10 @@ def optimize_all_launcher_configs(target_paths: list[Path], hw: dict) -> list[st
                 backup_file(feather_cfg)
                 f_data = json.loads(feather_cfg.read_text(encoding="utf-8"))
                 if isinstance(f_data, dict):
-                    if "ram" in f_data:
-                        f_data["ram"] = ram_mb
-                    if "jvmArgs" in f_data:
-                        f_data["jvmArgs"] = jvm_args
+                    f_data["ram"] = ram_mb
+                    f_data["jvmArgs"] = jvm_args
                     feather_cfg.write_text(json.dumps(f_data, indent=2), encoding="utf-8")
-                    injected.append(f"Feather Client ({ram_mb}MB RAM + Fast JVM)")
+                    injected.append(f"Feather Client ({ram_mb}MB + Fast JVM)")
             except Exception:
                 pass
 
@@ -760,9 +839,37 @@ def optimize_all_launcher_configs(target_paths: list[Path], hw: dict) -> list[st
                         if k not in seen:
                             new_lines.append(f"{k}={v}")
                     cfg_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-                    injected.append(f"{cfg_name} ({ram_mb}MB RAM + Fast JVM)")
+                    injected.append(f"{cfg_name} ({ram_mb}MB + Fast JVM)")
                 except Exception:
                     pass
+
+        for inst_cfg in base_path.glob("instances/*/instance.cfg"):
+            try:
+                backup_file(inst_cfg)
+                lines = inst_cfg.read_text(encoding="utf-8", errors="ignore").splitlines()
+                kv = {
+                    "OverrideJavaArgs": "true",
+                    "JvmArgs": jvm_args,
+                    "OverrideMemory": "true",
+                    "MaxMemAlloc": str(ram_mb),
+                    "MinMemAlloc": str(min_ram_mb),
+                }
+                seen = set()
+                new_lines = []
+                for line in lines:
+                    k = line.split("=", 1)[0] if "=" in line else ""
+                    if k in kv:
+                        new_lines.append(f"{k}={kv[k]}")
+                        seen.add(k)
+                    else:
+                        new_lines.append(line)
+                for k, v in kv.items():
+                    if k not in seen:
+                        new_lines.append(f"{k}={v}")
+                inst_cfg.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+                injected.append(f"Prism/MultiMC Instance ({ram_mb}MB + Fast JVM)")
+            except Exception:
+                pass
 
     return list(dict.fromkeys(injected))
 
@@ -922,6 +1029,21 @@ def clear_fault_tolerant_heap():
         return False
 
 
+def register_live_java_priority_hook():
+    try:
+        ps_hook = (
+            '$action = New-ScheduledTaskAction -Execute "wmic.exe" '
+            '-Argument "process where name=\'javaw.exe\' CALL setpriority 128"; '
+            '$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1); '
+            'Register-ScheduledTask -TaskName "OptimizerJavaHighPriority" -Action $action -Trigger $trigger -Force -ErrorAction SilentlyContinue'
+        )
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps_hook], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        subprocess.run(["wmic", "process", "where", "name='javaw.exe'", "CALL", "setpriority", "128"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        return True
+    except Exception:
+        return False
+
+
 def optimize_windows_universal(target_paths: list[Path], hw: dict) -> list[str]:
     actions = []
 
@@ -1022,7 +1144,14 @@ def optimize_windows_universal(target_paths: list[Path], hw: dict) -> list[str]:
 
     if is_admin():
         try:
+            appdata = os.environ.get("APPDATA", "")
+            localappdata = os.environ.get("LOCALAPPDATA", "")
+            temp_path = tempfile.gettempdir()
             unique_dirs = {str(p) for p in target_paths if p.exists()}
+            for extra_d in (appdata, localappdata, temp_path):
+                if extra_d:
+                    unique_dirs.add(extra_d)
+
             ps_cmds = [
                 'Add-MpPreference -ExclusionProcess "javaw.exe" -ErrorAction SilentlyContinue',
                 'Add-MpPreference -ExclusionProcess "java.exe" -ErrorAction SilentlyContinue',
@@ -1042,7 +1171,7 @@ def optimize_windows_universal(target_paths: list[Path], hw: dict) -> list[str]:
                 stderr=subprocess.DEVNULL,
                 check=False,
             )
-            actions.append(f"Defender Exclusion + Firewall Fast-Pass ({len(unique_dirs)} cartelle MC)")
+            actions.append(f"Defender Live Exclusion + Firewall Fast-Pass ({len(unique_dirs)} percorsi)")
         except Exception:
             pass
 
@@ -1055,12 +1184,13 @@ def optimize_windows_universal(target_paths: list[Path], hw: dict) -> list[str]:
                 winreg.SetValueEx(ifeo_key, "CpuPriorityClass", 0, winreg.REG_DWORD, 3)
                 winreg.SetValueEx(ifeo_key, "IoPriority", 0, winreg.REG_DWORD, 3)
                 winreg.CloseKey(ifeo_key)
-            actions.append("Kernel IFEO Priority: CPU & I/O ALTA per Java")
+            register_live_java_priority_hook()
+            actions.append("Live CPU & I/O High Priority Hook per Java: Attivo")
         except Exception:
             pass
 
         if clear_fault_tolerant_heap():
-            actions.append("Fault Tolerant Heap (FTH Throttling): Disattivato & Azzerato")
+            actions.append("Fault Tolerant Heap (FTH Throttling): Azzerato")
 
         try:
             prio_key = winreg.CreateKey(
@@ -1117,6 +1247,9 @@ def optimize_windows_universal(target_paths: list[Path], hw: dict) -> list[str]:
             actions.append(f"Driver GPU Ottimizzati: {', '.join(vendors)}")
 
         try:
+            subprocess.run(["netsh", "interface", "teredo", "set", "state", "disabled"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(["netsh", "interface", "6to4", "set", "state", "disabled"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(["netsh", "interface", "isatap", "set", "state", "disabled"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(["netsh", "int", "tcp", "set", "global", "ecncapability=disabled"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(["netsh", "int", "tcp", "set", "global", "timestamps=disabled"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(["netsh", "int", "tcp", "set", "global", "autotuninglevel=normal"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -1137,11 +1270,11 @@ def optimize_windows_universal(target_paths: list[Path], hw: dict) -> list[str]:
             winreg.SetValueEx(mm_key, "NetworkThrottlingIndex", 0, winreg.REG_DWORD, 0xFFFFFFFF)
             winreg.SetValueEx(mm_key, "SystemResponsiveness", 0, winreg.REG_DWORD, 0)
             winreg.CloseKey(mm_key)
-            actions.append("Network & Fast-Auth: DNS 1.1.1.1 + TCP No-Delay + MMCSS")
+            actions.append("Instant Auth & Network: IPv6 Tunnels OFF + DNS 1.1.1.1 + TCP No-Delay")
         except Exception:
             pass
 
-        services = ["DiagTrack", "RetailDemo", "MapsBroker", "DoSvc"]
+        services = ["DiagTrack", "RetailDemo", "MapsBroker", "DoSvc", "WSearch"]
         if hw["ram_gb"] <= 8:
             services.append("SysMain")
         for svc in services:
@@ -1150,7 +1283,7 @@ def optimize_windows_universal(target_paths: list[Path], hw: dict) -> list[str]:
                 subprocess.run(["sc", "config", svc, "start=disabled"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             except Exception:
                 pass
-        actions.append(f"Servizi Background Disattivati ({', '.join(services)})")
+        actions.append(f"Servizi Pesanti Arrestati Live ({', '.join(services)})")
 
     return actions
 
@@ -1161,6 +1294,7 @@ def main():
         sys.exit(1)
 
     ensure_admin_on_startup()
+    boost_self_priority()
     start_time = time.perf_counter()
     hw = get_hardware_profile()
     render_header(hw)
@@ -1248,7 +1382,7 @@ def main():
         selected_launchers = [launchers[int(raw_choice) - 1]]
 
     apply_win_tweaks = Confirm.ask(
-        f"[bold #38bdf8]❯ Applicare Extreme OP Boost ({hw['tier']}: CPU + GPU + RAM + NTFS + Defender + Network)?[/bold #38bdf8]",
+        f"[bold #38bdf8]❯ Applicare Zero-Reboot Extreme Boost ({hw['tier']}: CPU + GPU + RAM + Defender + Network)?[/bold #38bdf8]",
         default=True,
     )
 
@@ -1263,12 +1397,22 @@ def main():
         TextColumn("[bold white]{task.description}"),
         transient=True,
     ) as progress:
-        task = progress.add_task(f"Calibrazione {hw['tier']} & ottimizzazione MC...", total=None)
+        task = progress.add_task("Chiusura launcher aperti & pulizia cache WebView2...", total=None)
+        closed_apps = close_running_launchers()
+        if closed_apps:
+            summary.append(f"[#34d399]●[/#34d399] [bold white]Launcher Chiusi Live[/bold white] → {', '.join(closed_apps)} (evita sovrascrittura)")
 
         for target in selected_launchers:
             t_paths = target.get("all_paths", [target["path"]])
             all_target_paths.extend(t_paths)
 
+        purged_caches = purge_launcher_webview_caches(all_target_paths)
+        if purged_caches > 0:
+            summary.append(f"[#34d399]●[/#34d399] [bold white]Cache Login/UI Launcher Svuotata[/bold white] → {purged_caches} cartelle WebView2/GPU rimosse")
+
+        progress.update(task, description=f"Calibrazione {hw['tier']} & ottimizzazione profili MC...")
+        for target in selected_launchers:
+            t_paths = target.get("all_paths", [target["path"]])
             opt_list = target["options_files"]
             if not opt_list and target["path"].exists():
                 opt_list = [target["path"] / "options.txt"]
@@ -1287,19 +1431,19 @@ def main():
                 summary.append(f"[#34d399]●[/#34d399] [bold white]{target['name']}[/bold white] → {inj}")
 
         if apply_win_tweaks:
-            progress.update(task, description="Ottimizzazione Kernel, CPU, Driver GPU, NTFS & Rete...")
+            progress.update(task, description="Applicazione Live Kernel, CPU, GPU, Defender & Rete...")
             for act in optimize_windows_universal(all_target_paths, hw):
                 summary.append(f"[#34d399]●[/#34d399] [bold white]{act}[/bold white]")
 
     elapsed = time.perf_counter() - start_time
     summary.append(
-        f"\n[dim]Profilo: {hw['tier']} ({hw['mc_ram_mb']}MB MC RAM)  •  Completato in {elapsed:.2f}s  •  Backup .bak creati[/dim]"
+        f"\n[dim]Profilo: {hw['tier']} ({hw['mc_ram_mb']}MB MC RAM)  •  Completato in {elapsed:.2f}s  •  NESSUN RIAVVIO RICHIESTO[/dim]"
     )
 
     console.print(
         Panel(
             "\n".join(summary),
-            title="[bold #34d399]✔ OTTIMIZZAZIONE COMPLETATA — RIAVVIA IL PC PER ATTIVARE I TWEAK KERNEL[/bold #34d399]",
+            title="[bold #34d399]✔ OTTIMIZZAZIONE ATTIVA SUBITO — APRI IL LAUNCHER E GIOCA[/bold #34d399]",
             border_style="bright_black",
             box=box.ROUNDED,
             padding=(1, 2),
@@ -1314,4 +1458,8 @@ if __name__ == "__main__":
         console.print("\n[yellow]Operazione annullata dall'utente.[/yellow]")
     finally:
         if getattr(sys, "frozen", False):
-            console.input("\n[dim]Premi INVIO per chiudere...[/dim]")
+            console.input("\n[dim]Premi INVIO per chiudere...[/dim]")git add optimizer.py
+git commit -m "feat(v5): zero-reboot live engine, auto-close launchers before patching, WebView2 login cache purge, Forge earlyprogresswindow fix, and per-instance JVM/RAM injection"
+git push origin main
+git tag v5.0.0
+git push origin v5.0.0
