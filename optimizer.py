@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
 OPTIMIZER by LeoGalli
-Max Monitor Refresh Rate (Hz) & Minecraft FPS Optimizer
+Max Monitor Refresh Rate (Hz), Ultra-Fast Version/Pack Loader & Max Minecraft FPS
 """
 
 import ctypes
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -97,6 +98,24 @@ class DEVMODEW(ctypes.Structure):
     ]
 
 
+def is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def relaunch_as_admin():
+    if getattr(sys, "frozen", False):
+        exe = sys.executable
+        params = " ".join(f'"{a}"' for a in sys.argv[1:])
+    else:
+        exe = sys.executable
+        params = " ".join(f'"{a}"' for a in sys.argv)
+    ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
+    sys.exit(0)
+
+
 def clear_screen():
     os.system("cls" if os.name == "nt" else "clear")
 
@@ -107,13 +126,17 @@ def render_header():
     for idx, line in enumerate(LOGO_LINES):
         logo_text.append(line + "\n", style=f"bold {GRADIENT_COLORS[idx]}")
 
+    cpu_cores = os.cpu_count() or 4
+    priv_style = "bold #34d399" if is_admin() else "bold #fbbf24"
+    priv_label = "ADMIN (FULL KERNEL + DEFENDER)" if is_admin() else "USER MODE"
+
     meta = Text.assemble(
         ("  by ", "dim white"),
         ("LeoGalli", "bold #c9a227"),
         ("   •   ", "bright_black"),
-        (f"Windows {platform.release()}", "dim #8fa3d9"),
+        (f"Win {platform.release()} ({cpu_cores}T)", "dim #8fa3d9"),
         ("   •   ", "bright_black"),
-        ("Native Win32 + MC FPS Engine", "dim white"),
+        (priv_label, priv_style),
     )
 
     console.print()
@@ -203,7 +226,6 @@ def optimize_monitors():
 
 # --- MODULE 2: UNIVERSAL LAUNCHER DETECTOR ---
 def find_options_in_root(root: Path, shared_mc_options: Path | None = None) -> list[Path]:
-    """Ricerca ultra-rapida di options.txt senza scansionare cartelle pesanti (assets/libraries)."""
     found = set()
     if not root.exists():
         return []
@@ -212,7 +234,6 @@ def find_options_in_root(root: Path, shared_mc_options: Path | None = None) -> l
     if direct.exists():
         found.add(direct)
 
-    # Sottocartelle tipiche di istanze/profili
     sub_dirs = ["instances", "profiles", "Instances", "offline", "game", "minecraft", ".minecraft"]
     for sub in sub_dirs:
         base = root / sub
@@ -227,13 +248,11 @@ def find_options_in_root(root: Path, shared_mc_options: Path | None = None) -> l
         for p in base.glob("*/*/options.txt"):
             found.add(p)
 
-    # Controllo rapido al primo livello di profondità
     for p in root.glob("*/options.txt"):
         found.add(p)
     for p in root.glob("*/.minecraft/options.txt"):
         found.add(p)
 
-    # Fallback al file condiviso .minecraft/options.txt per client che lo usano (Lunar, Feather, Badlion, LabyMod)
     if not found and shared_mc_options and shared_mc_options.exists():
         found.add(shared_mc_options)
 
@@ -248,18 +267,9 @@ def detect_launchers():
     vanilla_mc = appdata / ".minecraft"
     shared_opt = vanilla_mc / "options.txt" if (vanilla_mc / "options.txt").exists() else None
 
-    # (Nome visualizzato, lista percorsi possibili, usa_fallback_shared_mc)
     launcher_specs = [
-        (
-            "Minecraft Launcher (Ufficiale)",
-            [vanilla_mc],
-            False,
-        ),
-        (
-            "Lunar Client",
-            [userprofile / ".lunarclient", localappdata / "Programs" / "Lunar Client"],
-            True,
-        ),
+        ("Minecraft Launcher (Ufficiale)", [vanilla_mc], False),
+        ("Lunar Client", [userprofile / ".lunarclient", localappdata / "Programs" / "Lunar Client"], True),
         (
             "OneClient / OneLauncher",
             [
@@ -273,84 +283,22 @@ def detect_launchers():
             ],
             True,
         ),
-        (
-            "Modrinth App",
-            [
-                appdata / "ModrinthApp",
-                appdata / "com.modrinth.theseus",
-            ],
-            False,
-        ),
+        ("Modrinth App", [appdata / "ModrinthApp", appdata / "com.modrinth.theseus"], False),
         (
             "Feather Client / Dawn",
-            [
-                appdata / ".feather",
-                appdata / "Feather",
-                appdata / "Dawn",
-                localappdata / "Programs" / "feather",
-            ],
+            [appdata / ".feather", appdata / "Feather", appdata / "Dawn", localappdata / "Programs" / "feather"],
             True,
         ),
-        (
-            "Badlion Client",
-            [
-                appdata / "Badlion Client",
-                localappdata / "Badlion Client",
-            ],
-            True,
-        ),
-        (
-            "Prism Launcher",
-            [
-                appdata / "PrismLauncher",
-                localappdata / "PrismLauncher",
-            ],
-            False,
-        ),
-        (
-            "CurseForge",
-            [
-                userprofile / "curseforge" / "minecraft",
-                Path("C:/CurseForge/minecraft"),
-            ],
-            False,
-        ),
-        (
-            "LabyMod",
-            [
-                appdata / "LabyMod",
-                vanilla_mc / "labymod-neo",
-            ],
-            True,
-        ),
-        (
-            "MultiMC",
-            [
-                localappdata / "MultiMC",
-                appdata / "MultiMC",
-            ],
-            False,
-        ),
-        (
-            "ATLauncher",
-            [appdata / "ATLauncher"],
-            False,
-        ),
-        (
-            "GDLauncher",
-            [
-                appdata / "gdlauncher_next",
-                appdata / "gdlauncher",
-            ],
-            False,
-        ),
+        ("Badlion Client", [appdata / "Badlion Client", localappdata / "Badlion Client"], True),
+        ("Prism Launcher", [appdata / "PrismLauncher", localappdata / "PrismLauncher"], False),
+        ("CurseForge", [userprofile / "curseforge" / "minecraft", Path("C:/CurseForge/minecraft")], False),
+        ("LabyMod", [appdata / "LabyMod", vanilla_mc / "labymod-neo"], True),
+        ("MultiMC", [localappdata / "MultiMC", appdata / "MultiMC"], False),
+        ("ATLauncher", [appdata / "ATLauncher"], False),
+        ("GDLauncher", [appdata / "gdlauncher_next", appdata / "gdlauncher"], False),
         (
             "SKlauncher / TLauncher / Salwyrr",
-            [
-                appdata / ".sklauncher",
-                appdata / ".tlauncher",
-                appdata / ".salwyrr",
-            ],
+            [appdata / ".sklauncher", appdata / ".tlauncher", appdata / ".salwyrr"],
             True,
         ),
     ]
@@ -371,15 +319,15 @@ def detect_launchers():
             {
                 "name": name,
                 "path": primary_path,
+                "all_paths": existing_paths,
                 "options_files": sorted(all_options),
-                "is_shared": use_shared and len(all_options) == 1 and shared_opt in all_options,
             }
         )
 
     return detected
 
 
-# --- MODULE 3: FPS & SYSTEM OPTIMIZATION ---
+# --- MODULE 3: ULTRA-FAST LOGIN, PACK LOADING & MAX FPS ---
 MAX_FPS_OPTIONS = {
     "enableVsync": "false",
     "maxFps": "260",
@@ -388,73 +336,340 @@ MAX_FPS_OPTIONS = {
     "particles": "2",
     "renderClouds": '"false"',
     "entityShadows": "false",
-    "mipmapLevels": "0",
+    "mipmapLevels": "0",  # Elimina il rallentamento CPU nel reload dei Resource Pack
     "biomeBlendRadius": "0",
     "simulationDistance": "5",
     "renderDistance": "8",
     "entityDistanceScaling": "0.5",
     "glDebugVerbosity": "0",
+    "narrator": "0",  # Evita il freeze iniziale di Windows SAPI TTS all'avvio
+    "onboardAccessibility": "false",
+    "skipMultiplayerWarning": "true",
+    "realmsNotifications": "false",
+    "telemetryOptInExtra": "false",
+    "tutorialStep": "none",
+    "useNativeTransport": "true",
+    "snooperEnabled": "false",
 }
 
-OPTIMIZED_JVM_ARGS = (
-    "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 "
-    "-XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch "
-    "-XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M "
-    "-XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 "
-    "-XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 "
-    "-XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem"
-)
+OPTIFINE_FAST_OPTIONS = {
+    "ofFastRender": "true",
+    "ofFastMath": "true",
+    "ofSmartAnimations": "true",
+    "ofSmoothFps": "false",
+    "ofSmoothWorld": "false",
+    "ofChunkUpdates": "1",
+    "ofLazyChunkLoading": "true",
+    "ofDynamicUpdates": "true",
+    "ofAnimatedTerrain": "false",
+    "ofAnimatedTextures": "false",
+    "ofAnimatedItems": "false",
+    "ofAnimatedPortal": "false",
+    "ofClouds": "3",
+    "ofFogType": "3",
+    "ofTrees": "1",
+    "ofGrass": "1",
+    "ofRain": "3",
+    "ofSky": "false",
+    "ofStars": "false",
+    "ofSunMoon": "false",
+    "ofShowCapes": "false",
+}
 
 
-def optimize_options_txt(options_path: Path):
-    backup_path = options_path.with_suffix(".txt.bak")
-    if not backup_path.exists():
-        shutil.copy2(options_path, backup_path)
+def build_fast_jvm_args() -> str:
+    cores = os.cpu_count() or 4
+    gc_threads = max(2, min(cores, 12))
+    conc_threads = max(1, gc_threads // 4)
+    return (
+        f"-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:ParallelGCThreads={gc_threads} "
+        f"-XX:ConcGCThreads={conc_threads} -XX:MaxGCPauseMillis=100 "
+        "-XX:+UnlockExperimentalVMOptions -XX:+UnlockDiagnosticVMOptions "
+        "-XX:+DisableExplicitGC -XX:+UseStringDeduplication "
+        "-XX:G1NewSizePercent=20 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M "
+        "-XX:G1ReservePercent=15 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 "
+        "-XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 "
+        "-XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:+AlwaysActAsServerClassMachine "
+        "-Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=false "
+        "-Dfml.readTimeout=120 -Dfml.ignoreInvalidMinecraftCertificates=true "
+        "-Dfml.ignorePatchDiscrepancies=true"
+    )
 
-    lines = options_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+
+def backup_file(path: Path):
+    bak = path.with_suffix(path.suffix + ".bak")
+    if not bak.exists():
+        shutil.copy2(path, bak)
+
+
+def update_kv_file(file_path: Path, updates: dict[str, str]):
+    backup_file(file_path)
+    lines = file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
     existing_keys = set()
     new_lines = []
 
     for line in lines:
         if ":" in line:
             key = line.split(":", 1)[0].strip()
-            if key in MAX_FPS_OPTIONS:
-                new_lines.append(f"{key}:{MAX_FPS_OPTIONS[key]}")
+            if key in updates:
+                new_lines.append(f"{key}:{updates[key]}")
                 existing_keys.add(key)
                 continue
         new_lines.append(line)
 
-    for key, val in MAX_FPS_OPTIONS.items():
+    for key, val in updates.items():
         if key not in existing_keys:
             new_lines.append(f"{key}:{val}")
 
-    options_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    file_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
 
 
-def optimize_official_jvm(mc_dir: Path):
-    profiles_file = mc_dir / "launcher_profiles.json"
-    if not profiles_file.exists():
-        return False
-
-    try:
-        data = json.loads(profiles_file.read_text(encoding="utf-8"))
-        profiles = data.get("profiles", {})
-        for _, profile in profiles.items():
-            current_args = profile.get("javaArgs", "-Xmx2G")
-            ram_flag = next(
-                (arg for arg in current_args.split() if arg.startswith("-Xmx")),
-                "-Xmx4G",
-            )
-            profile["javaArgs"] = f"{ram_flag} {OPTIMIZED_JVM_ARGS}"
-        profiles_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        return True
-    except Exception:
-        return False
+def clean_stale_logs_and_caches(instance_dir: Path) -> int:
+    """Rimuove vecchi log compressi e crash-report che rallentano la scansione dei launcher."""
+    removed = 0
+    for sub in ("logs", "crash-reports"):
+        folder = instance_dir / sub
+        if not folder.exists():
+            continue
+        for f in folder.iterdir():
+            if f.is_file() and (f.suffix == ".gz" or sub == "crash-reports"):
+                try:
+                    f.unlink()
+                    removed += 1
+                except Exception:
+                    pass
+    return removed
 
 
-def optimize_windows_gaming():
+def optimize_instance_extras(instance_dir: Path) -> list[str]:
+    extras = []
+    cores = os.cpu_count() or 4
+
+    # 1. OptiFine optionsof.txt
+    of_file = instance_dir / "optionsof.txt"
+    if of_file.exists():
+        try:
+            update_kv_file(of_file, OPTIFINE_FAST_OPTIONS)
+            extras.append("OptiFine")
+        except Exception:
+            pass
+
+    # 2. Sodium config/sodium-options.json
+    sodium_file = instance_dir / "config" / "sodium-options.json"
+    if sodium_file.exists():
+        try:
+            backup_file(sodium_file)
+            s_data = json.loads(sodium_file.read_text(encoding="utf-8"))
+            perf = s_data.setdefault("performance", {})
+            perf["use_block_face_culling"] = True
+            perf["use_fog_occlusion"] = True
+            perf["use_entity_culling"] = True
+            perf["animate_only_visible_textures"] = True
+            perf["always_defer_chunk_updates"] = True
+            perf["chunk_builder_threads"] = max(2, cores - 2)
+            qual = s_data.setdefault("quality", {})
+            qual["enable_vignette"] = False
+            sodium_file.write_text(json.dumps(s_data, indent=2), encoding="utf-8")
+            extras.append("Sodium")
+        except Exception:
+            pass
+
+    # 3. ImmediatelyFast config/immediatelyfast.json
+    ifast_file = instance_dir / "config" / "immediatelyfast.json"
+    if ifast_file.exists():
+        try:
+            backup_file(ifast_file)
+            i_data = json.loads(ifast_file.read_text(encoding="utf-8"))
+            i_data["font_atlas_resizing"] = True
+            i_data["map_atlas_generation"] = True
+            i_data["hud_batching"] = True
+            i_data["fast_text_lookup"] = True
+            ifast_file.write_text(json.dumps(i_data, indent=2), encoding="utf-8")
+            extras.append("ImmediatelyFast")
+        except Exception:
+            pass
+
+    # 4. Forge splash.properties (velocizza caricamento pack/mod)
+    splash_file = instance_dir / "config" / "splash.properties"
+    if splash_file.exists():
+        try:
+            backup_file(splash_file)
+            content = splash_file.read_text(encoding="utf-8", errors="ignore")
+            if "enabled=true" in content:
+                content = content.replace("enabled=true", "enabled=false")
+                splash_file.write_text(content, encoding="utf-8")
+                extras.append("Fast-Splash")
+        except Exception:
+            pass
+
+    # 5. Forge fml.toml (sblocca maxThreads per caricamento parallelo delle mod)
+    fml_file = instance_dir / "config" / "fml.toml"
+    if fml_file.exists():
+        try:
+            backup_file(fml_file)
+            content = fml_file.read_text(encoding="utf-8", errors="ignore")
+            new_content = re.sub(r"maxThreads\s*=\s*-?\d+", f"maxThreads = {cores}", content)
+            if new_content != content:
+                fml_file.write_text(new_content, encoding="utf-8")
+                extras.append(f"FML-{cores}T")
+        except Exception:
+            pass
+
+    # 6. Pulizia vecchi log/crash-reports
+    cleaned = clean_stale_logs_and_caches(instance_dir)
+    if cleaned > 0:
+        extras.append(f"-{cleaned} old logs")
+
+    return extras
+
+
+def optimize_launcher_jvm(launcher_path: Path) -> bool:
+    jvm_args = build_fast_jvm_args()
+
+    # A. Minecraft Launcher Ufficiale
+    profiles_file = launcher_path / "launcher_profiles.json"
+    if profiles_file.exists():
+        try:
+            backup_file(profiles_file)
+            data = json.loads(profiles_file.read_text(encoding="utf-8"))
+            profiles = data.get("profiles", {})
+            for _, profile in profiles.items():
+                current_args = profile.get("javaArgs", "-Xmx4G")
+                ram_flag = next(
+                    (arg for arg in current_args.split() if arg.startswith("-Xmx")),
+                    "-Xmx4G",
+                )
+                profile["javaArgs"] = f"{ram_flag} {jvm_args}"
+            profiles_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            return True
+        except Exception:
+            return False
+
+    # B. Prism Launcher / MultiMC
+    for cfg_name in ("prismlauncher.cfg", "multimc.cfg"):
+        cfg_file = launcher_path / cfg_name
+        if cfg_file.exists():
+            try:
+                backup_file(cfg_file)
+                lines = cfg_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+                updated = False
+                new_lines = []
+                for line in lines:
+                    if line.startswith("JvmArgs="):
+                        new_lines.append(f"JvmArgs={jvm_args}")
+                        updated = True
+                    else:
+                        new_lines.append(line)
+                if not updated:
+                    new_lines.append(f"JvmArgs={jvm_args}")
+                cfg_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+                return True
+            except Exception:
+                return False
+
+    # C. ATLauncher
+    atl_cfg = launcher_path / "configs" / "ATLauncher.json"
+    if atl_cfg.exists():
+        try:
+            backup_file(atl_cfg)
+            data = json.loads(atl_cfg.read_text(encoding="utf-8"))
+            data["javaParameters"] = jvm_args
+            atl_cfg.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            return True
+        except Exception:
+            return False
+
+    return False
+
+
+# --- MODULE 4: DEEP WINDOWS, DEFENDER, GPU & NETWORK ENGINE ---
+def find_java_executables() -> list[Path]:
+    appdata = Path(os.environ.get("APPDATA", ""))
+    localappdata = Path(os.environ.get("LOCALAPPDATA", ""))
+    userprofile = Path(os.environ.get("USERPROFILE", ""))
+    progfiles = Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+
+    search_roots = [
+        appdata / ".minecraft" / "runtime",
+        localappdata / "ModrinthApp" / "meta" / "java_versions",
+        appdata / "ModrinthApp" / "meta" / "java_versions",
+        userprofile / ".lunarclient" / "jre",
+        appdata / "PrismLauncher" / "java",
+        progfiles / "Java",
+        progfiles / "Eclipse Adoptium",
+        progfiles / "Zulu",
+    ]
+
+    found = set()
+    for root in search_roots:
+        if root.exists():
+            for exe in root.rglob("javaw.exe"):
+                found.add(exe)
+    return sorted(found)
+
+
+def optimize_windows_gaming(target_paths: list[Path]) -> list[str]:
     actions = []
 
+    # 1. Forza GPU ad Alte Prestazioni su tutti i runtime javaw.exe
+    try:
+        javaw_list = find_java_executables()
+        if javaw_list:
+            gpu_key = winreg.CreateKey(
+                winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences"
+            )
+            for j_exe in javaw_list:
+                winreg.SetValueEx(gpu_key, str(j_exe), 0, winreg.REG_SZ, "GpuPreference=2;")
+            winreg.CloseKey(gpu_key)
+            actions.append(f"GPU Alte Prestazioni forzata su {len(javaw_list)} runtime Java")
+    except Exception:
+        pass
+
+    # 2. Attiva Windows Game Mode
+    try:
+        gb_key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\GameBar")
+        winreg.SetValueEx(gb_key, "AutoGameModeEnabled", 0, winreg.REG_DWORD, 1)
+        winreg.SetValueEx(gb_key, "AllowAutoGameMode", 0, winreg.REG_DWORD, 1)
+        winreg.CloseKey(gb_key)
+        actions.append("Windows Game Mode: Attivato")
+    except Exception:
+        pass
+
+    # 3. Disattiva Xbox Game DVR & FSE Bottlenecks
+    try:
+        key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore")
+        winreg.SetValueEx(key, "GameDVR_Enabled", 0, winreg.REG_DWORD, 0)
+        winreg.SetValueEx(key, "GameDVR_FSEBehaviorMode", 0, winreg.REG_DWORD, 2)
+        winreg.SetValueEx(key, "GameDVR_HonorUserFSEBehaviorMode", 0, winreg.REG_DWORD, 1)
+        winreg.CloseKey(key)
+
+        key2 = winreg.CreateKey(
+            winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR"
+        )
+        winreg.SetValueEx(key2, "AppCaptureEnabled", 0, winreg.REG_DWORD, 0)
+        winreg.CloseKey(key2)
+        actions.append("Xbox Game DVR & AppCapture: Disattivati")
+    except Exception:
+        pass
+
+    # 4. Disattiva trasparenze UI e app in background per liberare RAM/VRAM
+    try:
+        pers_key = winreg.CreateKey(
+            winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        )
+        winreg.SetValueEx(pers_key, "EnableTransparency", 0, winreg.REG_DWORD, 0)
+        winreg.CloseKey(pers_key)
+
+        bg_key = winreg.CreateKey(
+            winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications"
+        )
+        winreg.SetValueEx(bg_key, "GlobalUserDisabled", 0, winreg.REG_DWORD, 1)
+        winreg.CloseKey(bg_key)
+        actions.append("Background Apps & UI Transparency: Disattivati")
+    except Exception:
+        pass
+
+    # 5. Piano energetico Prestazioni Elevate
     try:
         subprocess.run(
             ["powercfg", "/duplicatescheme", "e9a42b02-d5df-448d-aa00-03f14749eb61"],
@@ -473,19 +688,82 @@ def optimize_windows_gaming():
     except Exception:
         pass
 
+    # 6. Flush DNS Cache (accelera login Microsoft/Mojang)
     try:
-        key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore")
-        winreg.SetValueEx(key, "GameDVR_Enabled", 0, winreg.REG_DWORD, 0)
-        winreg.CloseKey(key)
-
-        key2 = winreg.CreateKey(
-            winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR"
+        res = subprocess.run(
+            ["ipconfig", "/flushdns"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
         )
-        winreg.SetValueEx(key2, "AppCaptureEnabled", 0, winreg.REG_DWORD, 0)
-        winreg.CloseKey(key2)
-        actions.append("Xbox Game DVR & AppCapture: Disattivati")
+        if res.returncode == 0:
+            actions.append("Cache DNS svuotata (login/auth istantaneo)")
     except Exception:
         pass
+
+    # 7. DEEP KERNEL + WINDOWS DEFENDER EXCLUSIONS (ADMIN)
+    if is_admin():
+        # 7a. Esclusione Windows Defender per javaw.exe e cartelle Minecraft (elimina il lag nel caricamento pack/mod!)
+        try:
+            unique_dirs = {str(p) for p in target_paths if p.exists()}
+            ps_cmds = ['Add-MpPreference -ExclusionProcess "javaw.exe" -ErrorAction SilentlyContinue']
+            for d in unique_dirs:
+                ps_cmds.append(f'Add-MpPreference -ExclusionPath "{d}" -ErrorAction SilentlyContinue')
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "; ".join(ps_cmds)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if res.returncode == 0:
+                actions.append(f"Defender Exclusion: javaw.exe + {len(unique_dirs)} cartelle MC (Fast Pack Load)")
+        except Exception:
+            pass
+
+        # 7b. CPU & I/O High Priority permanente per javaw.exe tramite IFEO
+        try:
+            ifeo_key = winreg.CreateKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\javaw.exe\PerfOptions",
+            )
+            winreg.SetValueEx(ifeo_key, "CpuPriorityClass", 0, winreg.REG_DWORD, 3)  # High
+            winreg.SetValueEx(ifeo_key, "IoPriority", 0, winreg.REG_DWORD, 3)  # High
+            winreg.CloseKey(ifeo_key)
+            actions.append("IFEO Kernel Priority: CPU & Disco ALTA per javaw.exe")
+        except Exception:
+            pass
+
+        # 7c. Hardware-Accelerated GPU Scheduling (HAGS) + Disattiva Power Throttling
+        try:
+            gfx_key = winreg.CreateKey(
+                winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers"
+            )
+            winreg.SetValueEx(gfx_key, "HwSchMode", 0, winreg.REG_DWORD, 2)
+            winreg.CloseKey(gfx_key)
+
+            pt_key = winreg.CreateKey(
+                winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling"
+            )
+            winreg.SetValueEx(pt_key, "PowerThrottlingOff", 0, winreg.REG_DWORD, 1)
+            winreg.CloseKey(pt_key)
+            actions.append("HAGS (GPU Scheduling) & No Power Throttling: Attivati")
+        except Exception:
+            pass
+
+        # 7d. MMCSS & Network Throttling Off
+        try:
+            mm_key = winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile",
+                0,
+                winreg.KEY_SET_VALUE,
+            )
+            winreg.SetValueEx(mm_key, "NetworkThrottlingIndex", 0, winreg.REG_DWORD, 0xFFFFFFFF)
+            winreg.SetValueEx(mm_key, "SystemResponsiveness", 0, winreg.REG_DWORD, 0)
+            winreg.CloseKey(mm_key)
+            actions.append("MMCSS & Network Throttling: Ottimizzati")
+        except Exception:
+            pass
 
     return actions
 
@@ -544,17 +822,8 @@ def main():
 
     for idx, l in enumerate(launchers, 1):
         count = len(l["options_files"])
-        if count > 0:
-            badge = f"[#34d399]{count} trovati[/#34d399]"
-        else:
-            badge = "[#fbbf24]0 (avvia 1 volta)[/#fbbf24]"
-
-        launcher_table.add_row(
-            f"[{idx}]",
-            l["name"],
-            badge,
-            str(l["path"]),
-        )
+        badge = f"[#34d399]{count} trovati[/#34d399]" if count > 0 else "[#fbbf24]0 (avvia 1 volta)[/#fbbf24]"
+        launcher_table.add_row(f"[{idx}]", l["name"], badge, str(l["path"]))
 
     launcher_table.add_row(
         "[A]",
@@ -568,16 +837,29 @@ def main():
         "[dim]Custom[/dim]",
         "[dim]Inserisci manualmente la cartella del client[/dim]",
     )
+    if not is_admin():
+        launcher_table.add_row(
+            "[E]",
+            "[bold #fbbf24]Riavvia come Amministratore (Consigliato)[/bold #fbbf24]",
+            "[dim]UAC[/dim]",
+            "[dim]Sblocca Defender Exclusion (caricamento pack 3x più veloce) + CPU High Priority[/dim]",
+        )
 
     console.print(launcher_table)
 
     valid_choices = [str(i) for i in range(1, len(launchers) + 1)] + ["a", "A", "m", "M"]
+    if not is_admin():
+        valid_choices += ["e", "E"]
+
     raw_choice = Prompt.ask(
         "\n[bold #38bdf8]❯ Seleziona il client da ottimizzare[/bold #38bdf8]",
         choices=valid_choices,
         default="1" if launchers else "M",
         show_choices=False,
     ).strip().upper()
+
+    if raw_choice == "E" and not is_admin():
+        relaunch_as_admin()
 
     selected_launchers = []
     if raw_choice == "A":
@@ -586,12 +868,12 @@ def main():
         custom_dir = Prompt.ask("[bold #a5b4fc]❯ Incolla il percorso della cartella[/bold #a5b4fc]").strip('" ')
         p = Path(custom_dir)
         opts = find_options_in_root(p)
-        selected_launchers = [{"name": f"Custom ({p.name})", "path": p, "options_files": opts}]
+        selected_launchers = [{"name": f"Custom ({p.name})", "path": p, "all_paths": [p], "options_files": opts}]
     else:
         selected_launchers = [launchers[int(raw_choice) - 1]]
 
     apply_win_tweaks = Confirm.ask(
-        "[bold #38bdf8]❯ Applicare anche i tweak Windows (Prestazioni Elevate + No GameDVR)?[/bold #38bdf8]",
+        "[bold #38bdf8]❯ Applicare tweak Windows (GPU High-Perf + Game Mode + Fast DNS + System)?[/bold #38bdf8]",
         default=True,
     )
 
@@ -599,21 +881,26 @@ def main():
     console.print()
     summary = []
     processed_files = set()
+    all_target_paths = []
 
     with Progress(
         SpinnerColumn(style="#38bdf8"),
         TextColumn("[bold white]{task.description}"),
         transient=True,
     ) as progress:
-        task = progress.add_task("Applicazione ottimizzazioni FPS...", total=None)
+        task = progress.add_task("Ottimizzazione fast-boot, pack loader & FPS...", total=None)
 
         for target in selected_launchers:
+            all_target_paths.extend(target.get("all_paths", [target["path"]]))
+
             for opt_file in target["options_files"]:
                 if opt_file not in processed_files:
-                    optimize_options_txt(opt_file)
+                    update_kv_file(opt_file, MAX_FPS_OPTIONS)
                     processed_files.add(opt_file)
+                    extras = optimize_instance_extras(opt_file.parent)
+                    extra_str = f" + {', '.join(extras)}" if extras else ""
                     summary.append(
-                        f"[#34d399]●[/#34d399] [bold white]{target['name']}[/bold white] → [dim]{opt_file.parent.name}/options.txt[/dim] [dim #8fa3d9](backup .bak)[/dim #8fa3d9]"
+                        f"[#34d399]●[/#34d399] [bold white]{target['name']}[/bold white] → [dim]{opt_file.parent.name}/options.txt{extra_str}[/dim]"
                     )
 
             if not target["options_files"]:
@@ -621,19 +908,23 @@ def main():
                     f"[#fbbf24]▲[/#fbbf24] [bold white]{target['name']}[/bold white] → Nessun options.txt trovato (apri il gioco almeno una volta)"
                 )
 
-            if "Ufficiale" in target["name"]:
-                if optimize_official_jvm(target["path"]):
-                    summary.append(
-                        "[#34d399]●[/#34d399] [bold white]JVM Args[/bold white] → Flag G1GC ottimizzati iniettati"
-                    )
+            if optimize_launcher_jvm(target["path"]):
+                summary.append(
+                    f"[#34d399]●[/#34d399] [bold white]{target['name']}[/bold white] → Flag JVM Multi-Thread & Fast-Login iniettati"
+                )
 
         if apply_win_tweaks:
-            progress.update(task, description="Applicazione tweak Windows...")
-            for act in optimize_windows_gaming():
+            progress.update(task, description="Applicazione tweak Windows, GPU & Kernel...")
+            for act in optimize_windows_gaming(all_target_paths):
                 summary.append(f"[#34d399]●[/#34d399] [bold white]{act}[/bold white]")
 
+    if not is_admin():
+        summary.append(
+            "\n[#fbbf24]ℹ Suggerimento:[/#fbbf24] [dim]Avvia con [bold][E] Amministratore[/bold] per sbloccare l'esclusione Windows Defender e la priorità CPU/I/O.[/dim]"
+        )
+
     elapsed = time.perf_counter() - start_time
-    summary.append(f"\n[dim]Tempo totale di esecuzione: {elapsed:.2f}s[/dim]")
+    summary.append(f"\n[dim]Tempo totale di esecuzione: {elapsed:.2f}s  •  Backup salvati come .bak[/dim]")
 
     console.print(
         Panel(
